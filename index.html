@@ -597,7 +597,7 @@
           <div class="result-item">
             <p>Invalid Moves: <span x-text="result?.invalid_moves"></span></p>
           </div>
-          <div class="result-item">
+          <div class="result-item" x-show="useBackend">
             <p>Disconnected Moves: <span x-text="result?.disconnected_moves"></span></p>
           </div>
           <div class="result-item">
@@ -606,10 +606,22 @@
         </div>
       </section>
 
-      <!-- Backend Status (footer) -->
+      <!-- Engine Status (footer) -->
       <section style="margin-top: 2rem; padding-top: 1rem; border-top: 1px solid #e5e7eb;">
-        <p x-show="backendError" x-text="'Backend error: ' + backendError" class="error-text"></p>
-        <p x-show="!backendError" class="hint">Backend: localhost:8000</p>
+        <template x-if="useBackend">
+          <div>
+            <p x-show="backendError" x-text="'Backend error: ' + backendError" class="error-text"></p>
+            <p x-show="!backendError" class="hint" x-text="'Backend: ' + backendURL"></p>
+          </div>
+        </template>
+        <template x-if="!useBackend">
+          <div>
+            <p x-show="backendError" x-text="'SA error: ' + backendError" class="error-text"></p>
+            <p x-show="rdkitReady" class="valid-text">✓ Runs in your browser (Web Worker) · RDKit.js WASM loaded</p>
+            <p x-show="rdkitError" x-text="'RDKit error: ' + rdkitError" class="error-text"></p>
+            <p x-show="!rdkitReady && !rdkitError" class="hint">Runs in your browser (Web Worker) · loading RDKit.js WASM...</p>
+          </div>
+        </template>
       </section>
     </div>
 

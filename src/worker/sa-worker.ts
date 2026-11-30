@@ -3,7 +3,7 @@ import { SAEngine } from '../core/SAEngine';
 import type { SAParams, SAResult } from '../core/types';
 import type { ISAWorker, SAProgressData } from './types';
 
-class SAWorker implements ISAWorker {
+export class SAWorker implements ISAWorker {
   private engine: SAEngine | null = null;
   private _isPaused = false;
 

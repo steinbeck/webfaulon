@@ -4,12 +4,20 @@ import { createWienerChart, addChartDataPoint, resetChart } from './chart';
 import { renderMoleculeSVG, clearMoleculeDisplay } from './molecule-renderer';
 import { SAAPIClient } from '../api/client';
 import { SSEConnection } from '../api/sse';
-import type { SSEProgressData, SSECompleteData } from '../api/types';
+import type { SAConfigParams, SSEProgressData, SSECompleteData } from '../api/types';
+import { LocalSARunner, loadRDKit } from './local-runner';
 
-// API client and SSE connection kept OUTSIDE Alpine reactive state
+// Engine switch: without VITE_API_URL the SA runs entirely in the browser
+// (Web Worker + RDKit.js). With VITE_API_URL set at build time, the Python
+// backend under backend/ does the work and streams progress via SSE.
+const BACKEND_URL: string = import.meta.env.VITE_API_URL || '';
+const USE_BACKEND = BACKEND_URL !== '';
+
+// API client, SSE connection and worker runner kept OUTSIDE Alpine reactive state
 // (same pattern as v1.0 worker refs - avoid proxy wrapping issues)
 const apiClient = new SAAPIClient();
 const sseConnection = new SSEConnection();
+const localRunner = new LocalSARunner();
 
 export function appComponent() {
   return {
@@ -33,8 +41,12 @@ export function appComponent() {
     sessionId: null as string | null,
     bestSMILES: '' as string,
 
-    // Backend status
+    // Engine status
+    useBackend: USE_BACKEND,
+    backendURL: BACKEND_URL,
     backendError: '',
+    rdkitReady: false,
+    rdkitError: '',
 
     // Computed properties
     get canStart(): boolean {
@@ -60,6 +72,19 @@ export function appComponent() {
 
     // Lifecycle
     async init() {
+      // Browser mode: load RDKit.js (WASM) for structure drawing in the background
+      if (!USE_BACKEND) {
+        loadRDKit()
+          .then(() => {
+            this.rdkitReady = true;
+            this.rdkitError = '';
+          })
+          .catch((e: unknown) => {
+            console.error('RDKit initialization failed:', e);
+            this.rdkitError = e instanceof Error ? e.message : 'Failed to load RDKit.js';
+          });
+      }
+
       // Initialize chart and molecule display placeholder on canvas (after Alpine has rendered the DOM)
       // Use queueMicrotask to defer until after Alpine reactive updates
       queueMicrotask(() => {
@@ -77,6 +102,7 @@ export function appComponent() {
 
     destroy() {
       sseConnection.close();
+      localRunner.reset();
     },
 
     // Methods
@@ -102,19 +128,26 @@ export function appComponent() {
     async start() {
       if (!this.validation.valid) return;
 
+      const config: SAConfigParams = {
+        formula: this.formula,
+        initial_temp: this.initialTemp,
+        cooling_schedule_k: this.coolingScheduleK,
+        steps_per_cycle: this.stepsPerCycle,
+        num_cycles: this.numCycles,
+        optimization_mode: this.optimizationMode,
+        seed: Date.now(),
+      };
+
+      if (!USE_BACKEND) {
+        await this.startLocal(config);
+        return;
+      }
+
       try {
         this.backendError = '';
 
         // 1. Configure session via REST API
-        const configResponse = await apiClient.configure({
-          formula: this.formula,
-          initial_temp: this.initialTemp,
-          cooling_schedule_k: this.coolingScheduleK,
-          steps_per_cycle: this.stepsPerCycle,
-          num_cycles: this.numCycles,
-          optimization_mode: this.optimizationMode,
-          seed: Date.now(),
-        });
+        const configResponse = await apiClient.configure(config);
         this.sessionId = configResponse.session_id;
 
         // 2. Start SA execution via REST API
@@ -171,7 +204,56 @@ export function appComponent() {
       }
     },
 
+    async startLocal(config: SAConfigParams) {
+      try {
+        this.backendError = '';
+        resetChart();
+        const self = this;
+        await localRunner.start(config, {
+          onProgress(data: SSEProgressData) {
+            self.progress = data;
+            addChartDataPoint(data.step, data.best_energy);
+            self.showBest(data.best_svg, data.best_smiles);
+          },
+          onComplete(data: SSECompleteData) {
+            self.state = 'complete';
+            self.result = data;
+            self.showBest(data.best_svg, data.best_smiles);
+          },
+          onError(message: string) {
+            self.backendError = message;
+            self.state = 'idle';
+          },
+        });
+        this.state = 'running';
+        this.progress = null;
+        this.result = null;
+      } catch (e: unknown) {
+        console.error('Start failed:', e);
+        localRunner.reset();
+        this.backendError = e instanceof Error ? e.message : 'Failed to start SA';
+        this.state = 'idle';
+      }
+    },
+
+    showBest(svg: string, smiles: string) {
+      const molDisplay = document.getElementById('molecule-display');
+      if (molDisplay && svg && molDisplay.dataset.smiles !== smiles) {
+        renderMoleculeSVG(svg, molDisplay);
+        molDisplay.dataset.smiles = smiles;
+      }
+      if (smiles) {
+        this.bestSMILES = smiles;
+      }
+    },
+
     async pause() {
+      if (!USE_BACKEND) {
+        if (this.state !== 'running') return;
+        localRunner.pause();
+        this.state = 'paused';
+        return;
+      }
       if (!this.sessionId || this.state !== 'running') return;
       try {
         await apiClient.pause(this.sessionId);
@@ -182,6 +264,12 @@ export function appComponent() {
     },
 
     async resume() {
+      if (!USE_BACKEND) {
+        if (this.state !== 'paused') return;
+        localRunner.resume();
+        this.state = 'running';
+        return;
+      }
       if (!this.sessionId || this.state !== 'paused') return;
       try {
         await apiClient.start(this.sessionId);  // Backend treats start on paused session as resume
@@ -193,7 +281,8 @@ export function appComponent() {
 
     async reset() {
       sseConnection.close();  // Stop SSE first
-      if (this.sessionId) {
+      localRunner.reset();    // Stop the browser worker (no-op in backend mode)
+      if (USE_BACKEND && this.sessionId) {
         try {
           await apiClient.reset(this.sessionId);
         } catch (e: unknown) {
@@ -204,6 +293,7 @@ export function appComponent() {
       const molDisplay = document.getElementById('molecule-display');
       if (molDisplay) {
         clearMoleculeDisplay(molDisplay);
+        delete molDisplay.dataset.smiles;
       }
       this.state = 'idle';
       this.progress = null;
