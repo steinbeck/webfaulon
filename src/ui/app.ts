@@ -19,6 +19,12 @@ const apiClient = new SAAPIClient();
 const sseConnection = new SSEConnection();
 const localRunner = new LocalSARunner();
 
+// Playback speeds in SA steps per second (0 = as fast as possible).
+// The default lets a lecture audience follow the run: 2000 steps take about 30 s.
+const SPEED_LEVELS = [2, 5, 10, 20, 35, 70, 150, 300, 1000, 0];
+const DEFAULT_SPEED_INDEX = SPEED_LEVELS.indexOf(70);
+localRunner.setSpeed(SPEED_LEVELS[DEFAULT_SPEED_INDEX]!);
+
 export function appComponent() {
   return {
     // Formula input
@@ -40,6 +46,10 @@ export function appComponent() {
     result: null as SSECompleteData | null,
     sessionId: null as string | null,
     bestSMILES: '' as string,
+
+    // Playback speed (browser engine only)
+    speedLevels: SPEED_LEVELS,
+    speedIndex: DEFAULT_SPEED_INDEX,
 
     // Engine status
     useBackend: USE_BACKEND,
@@ -63,6 +73,18 @@ export function appComponent() {
 
     get totalSteps(): number {
       return this.stepsPerCycle * this.numCycles;
+    },
+
+    get stepsPerSecond(): number {
+      return SPEED_LEVELS[this.speedIndex] ?? 0;
+    },
+
+    get speedLabel(): string {
+      const sps = this.stepsPerSecond;
+      if (sps === 0) return 'Max';
+      const seconds = (this.progress?.total_steps ?? this.totalSteps) / sps;
+      const duration = seconds < 90 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`;
+      return `${sps} steps/s · ≈ ${duration} per run`;
     },
 
     get progressPercent(): number {
@@ -123,6 +145,28 @@ export function appComponent() {
 
     validateInput() {
       this.validation = validateFormula(this.formula);
+    },
+
+    applySpeed() {
+      localRunner.setSpeed(this.stepsPerSecond);
+    },
+
+    /** Bring controls, chart, structure and numbers into view for the run. */
+    showRunPanel() {
+      const panel = document.getElementById('run-panel');
+      const viz = panel?.querySelector<HTMLElement>('.viz-section');
+      if (!panel) return;
+      // Alpine reveals x-show elements a frame later; scroll only once the
+      // visualization has its height, otherwise the page is still too short.
+      let frames = 0;
+      const scrollWhenLaidOut = () => {
+        if (viz && viz.offsetHeight === 0 && frames++ < 60) {
+          requestAnimationFrame(scrollWhenLaidOut);
+          return;
+        }
+        panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
+      requestAnimationFrame(scrollWhenLaidOut);
     },
 
     async start() {
@@ -197,6 +241,7 @@ export function appComponent() {
         this.state = 'running';
         this.progress = null;
         this.result = null;
+        this.showRunPanel();
       } catch (e: unknown) {
         console.error('Start failed:', e);
         this.backendError = e instanceof Error ? e.message : 'Failed to start SA';
@@ -228,6 +273,7 @@ export function appComponent() {
         this.state = 'running';
         this.progress = null;
         this.result = null;
+        this.showRunPanel();
       } catch (e: unknown) {
         console.error('Start failed:', e);
         localRunner.reset();

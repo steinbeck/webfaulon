@@ -52,7 +52,9 @@ describe('browser engine (Web Worker path)', () => {
       reports.push(data);
     }, 10);
 
-    expect(reports).toHaveLength(200); // 2000 steps, report every 10
+    expect(reports).toHaveLength(201); // step 0, then every 10 of 2000 steps
+    expect(reports[0]!.step).toBe(0);
+    expect(reports[0]!.currentEnergy).toBe(result.initialEnergy);
     const last = reports[reports.length - 1]!;
     expect(last.isComplete).toBe(true);
     expect(last.step).toBe(2000);
@@ -93,6 +95,36 @@ describe('browser engine (Web Worker path)', () => {
     await worker.initialize(toSAParams({ ...C8H18_CONFIG, formula: 'C10H16' }));
     const result = await worker.run(() => {}, 10);
     expect(result.bestEnergy).toBeLessThan(result.initialEnergy);
+  });
+
+  it('gives identical results at any playback speed (pacing only waits)', async () => {
+    const config = { ...C8H18_CONFIG, formula: 'C10H16', steps_per_cycle: 100, num_cycles: 2 };
+
+    const fast = new SAWorker();
+    await fast.initialize(toSAParams(config));
+    const fastResult = await fast.run(() => {}, 10);
+
+    const paced = new SAWorker();
+    await paced.initialize(toSAParams(config));
+    paced.setSpeed(1000); // 200 steps -> about 0.2 s
+    const reports: SAProgressData[] = [];
+    const t0 = performance.now();
+    const pacedResult = await paced.run((data) => {
+      reports.push(data);
+    }, 10);
+    const elapsed = performance.now() - t0;
+
+    expect(elapsed).toBeGreaterThan(150);
+    expect(pacedResult.bestEnergy).toBe(fastResult.bestEnergy);
+    expect(pacedResult.finalEnergy).toBe(fastResult.finalEnergy);
+    expect(pacedResult.acceptedMoves).toBe(fastResult.acceptedMoves);
+    expect(pacedResult.rejectedMoves).toBe(fastResult.rejectedMoves);
+    expect(pacedResult.invalidMoves).toBe(fastResult.invalidMoves);
+    expect(pacedResult.bestGraph.toMolBlock()).toBe(fastResult.bestGraph.toMolBlock());
+    expect(pacedResult.history).toEqual(fastResult.history);
+    // 1000 steps/s -> step 0, then every 40 steps (about 25 updates per second)
+    expect(reports[reports.length - 1]!.isComplete).toBe(true);
+    expect(reports.map((r) => r.step)).toEqual([0, 40, 80, 120, 160, 200]);
   });
 
   it('returns null for an unparsable MOL block', () => {

@@ -133,6 +133,7 @@ export class LocalSARunner {
   private rawWorker: Worker | null = null;
   private worker: Comlink.Remote<ISAWorker> | null = null;
   private runId = 0; // ignores late callbacks from a terminated run
+  private stepsPerSecond = 0; // 0 = as fast as possible
   private drawnMolBlock = '';
   private drawing = { svg: '', smiles: '' };
 
@@ -147,6 +148,7 @@ export class LocalSARunner {
     this.worker = worker;
 
     await worker.initialize(toSAParams(config));
+    await worker.setSpeed(this.stepsPerSecond);
     let lastProgress: SSEProgressData | null = null;
 
     // Run without awaiting: the caller switches the UI to "running" right away.
@@ -180,6 +182,12 @@ export class LocalSARunner {
         console.error('SA worker failed:', error);
         handlers.onError(error instanceof Error ? error.message : 'SA worker failed');
       });
+  }
+
+  /** Playback speed in steps per second (0 = as fast as possible); applies immediately. */
+  setSpeed(stepsPerSecond: number): void {
+    this.stepsPerSecond = stepsPerSecond;
+    this.worker?.setSpeed(stepsPerSecond);
   }
 
   pause(): void {

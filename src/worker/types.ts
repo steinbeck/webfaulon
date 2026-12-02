@@ -44,6 +44,12 @@ export interface ISAWorker {
   ): Promise<SAResult>;
 
   /**
+   * Set playback speed in SA steps per second (0 or Infinity = as fast as possible).
+   * Takes effect immediately, also during a run. Does not change the results.
+   */
+  setSpeed(stepsPerSecond: number): void;
+
+  /**
    * Pause execution (takes effect after current step completes).
    */
   pause(): void;
